@@ -691,7 +691,12 @@ def upload_to_automation(video: Path, srt: Path, settings: dict | None = None) -
         return json.loads(response.read())
 
 
-RETRY_SECONDS = 300
+RETRY_MINUTES = [5, 10, 20, 40, 60]  # wait after each failed upload; stays at 60 after that
+
+
+def retry_wait(failures: int) -> int:
+    """Seconds to wait after the given number of failed uploads (5, 10, 20, 40, then every 60 minutes)."""
+    return RETRY_MINUTES[min(failures, len(RETRY_MINUTES)) - 1] * 60
 
 
 def post_settings(video: Path) -> dict:
@@ -722,7 +727,7 @@ def try_upload(source: Path) -> bool:
     try:
         result = upload_to_automation(styled, OUTPUT / f"{source.stem}.srt", post_settings(source))
     except Exception as error:
-        log(f"  Upload to Automation failed, retry in {RETRY_SECONDS // 60} min: {error}")
+        log(f"  Upload to Automation failed: {error}")
         return False
     if result:
         when = f", scheduled {result.get('scheduled_at')}" if result.get("scheduled_at") else ""
@@ -745,18 +750,30 @@ def watch() -> None:
     log(f"Watching {INBOX}  -> output {OUTPUT}  (Ctrl+C to stop)")
     sizes: dict[Path, int] = {}
     code_stamp = Path(__file__).stat().st_mtime
-    last_retry = 0.0
+    failures: dict[str, int] = {}  # uploads not yet confirmed: failed tries and when to try next
+    next_try: dict[str, float] = {}
+
+    def upload_or_wait(f: Path) -> None:
+        if try_upload(f):
+            failures.pop(f.name, None)
+            next_try.pop(f.name, None)
+            move_with_companions(f, done)
+            return
+        if f.parent != uploading:
+            move_with_companions(f, uploading)
+        failures[f.name] = failures.get(f.name, 0) + 1
+        wait = retry_wait(failures[f.name])
+        next_try[f.name] = time.time() + wait
+        log(f"  Next upload try for {f.name} in {wait // 60} min")
+
     while True:
         if Path(__file__).stat().st_mtime != code_stamp:  # updated code: start.bat restarts us
             log("Program updated, restarting")
             sys.exit(3)
-        if time.time() - last_retry >= RETRY_SECONDS:  # uploads not yet confirmed go again by themselves
-            last_retry = time.time()
-            for f in sorted(uploading.iterdir()):
-                if f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS:
-                    log(f"Retrying upload {f.name}")
-                    if try_upload(f):
-                        move_with_companions(f, done)
+        for f in sorted(uploading.iterdir()):  # uploads not yet confirmed go again by themselves
+            if f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS and time.time() >= next_try.get(f.name, 0):
+                log(f"Retrying upload {f.name}")
+                upload_or_wait(uploading / f.name)
         for f in sorted(INBOX.iterdir()):
             if not f.is_file() or f.suffix.lower() not in VIDEO_EXTENSIONS:
                 continue
@@ -775,7 +792,7 @@ def watch() -> None:
                 move_with_companions(f, failed)
                 continue
             # only a confirmed upload counts as complete; until then it waits in uploading/
-            move_with_companions(f, done if try_upload(f) else uploading)
+            upload_or_wait(f)
         time.sleep(5)
 
 
