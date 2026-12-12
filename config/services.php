@@ -74,4 +74,13 @@ return [
         'keep_days' => (int) env('DOWNLOAD_KEEP_DAYS', 3),
     ],
 
+    /*
+     * The video styler on the Windows laptop uploads finished videos here
+     * (POST /api/styled-videos with "Authorization: Bearer STYLER_TOKEN").
+     * They wait for approval on the post page before anything is published.
+     */
+    'styler' => [
+        'token' => env('STYLER_TOKEN'),
+    ],
+
 ];

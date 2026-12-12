@@ -37,6 +37,14 @@
         </div>
     </div>
 
+    @if ($post->status === \App\Enums\PostStatus::AwaitingApproval)
+        <div class="mb-6 rounded-xl border border-yellow-200 bg-yellow-50 px-5 py-4 text-sm text-yellow-900">
+            <div class="font-semibold">🎬 New video from the video styler, waiting for your approval</div>
+            <div class="mt-1">Watch it, fix the caption, tick the Pages and channels, then choose <em>Publish now</em>.</div>
+            <a href="{{ route('posts.edit', $post) }}" class="mt-3 inline-block rounded-md bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-700">Review and publish</a>
+        </div>
+    @endif
+
     @if ($post->option('import_url'))
         <div @class([
             'mb-6 rounded-xl border px-5 py-4 text-sm',

@@ -31,6 +31,7 @@ class PostController extends Controller
      * @var array<string, list<PostStatus>>
      */
     private const STATUS_FILTERS = [
+        'awaiting' => [PostStatus::AwaitingApproval],
         'scheduled' => [PostStatus::Scheduled],
         'publishing' => [PostStatus::Preparing, PostStatus::Publishing],
         'published' => [PostStatus::Published],

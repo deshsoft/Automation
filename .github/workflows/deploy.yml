@@ -1,0 +1,163 @@
+# Tests every push to main, then deploys Automation to cPanel over FTPS (same method as deshsoft.com).
+# GitHub builds vendor/ and public/build/, uploads only the files that changed, then asks the site
+# to clear caches and migrate (POST /api/after-deploy with the SYSTEM_TOKEN).
+#
+# Secrets:   FTP_SERVER (altar40.supremepanel40.com), FTP_USERNAME, FTP_PASSWORD,
+#            SYSTEM_TOKEN (same as the server .env)
+# Variable:  SITE_URL (https://automation.deshsoft.com) — turns on the after-deploy step
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['README.md', 'video-styler/**']
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, intl, gd, zip, pdo_sqlite, fileinfo
+          coverage: none
+      - run: composer install --no-interaction --no-progress
+      - name: Run tests
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+          php artisan test --compact
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'                 # same major.minor as the server (cPanel › Select PHP Version)
+          extensions: mbstring, intl, gd, zip, bcmath, pdo_mysql
+
+      - name: PHP packages
+        run: composer install --no-dev --optimize-autoloader --no-interaction --no-progress
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build CSS/JS
+        run: (npm ci --no-audit --no-fund || npm install --no-audit --no-fund) && npm run build
+
+      # FTPS only verifies against the name on the server's certificate. On shared hosting that
+      # is often the server's own name (e.g. altar40.supremepanel40.com), not ftp.<domain>.
+      # Read the certificate and use a name it is issued for. Certificate checks stay on.
+      - name: Find FTP host on the certificate
+        id: ftp
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+        run: |
+          CERT=$(echo | timeout 30 openssl s_client -starttls ftp -connect "$FTP_SERVER:21" -servername "$FTP_SERVER" 2>/dev/null \
+            | openssl x509 -noout -subject -ext subjectAltName 2>/dev/null || true)
+          echo "$CERT"
+          NAMES=$(echo "$CERT" | grep -oE 'DNS:[^,[:space:]]+' | cut -d: -f2)
+          HOST="$FTP_SERVER"
+          match=no
+          for n in $NAMES; do
+            if [ "$n" = "$FTP_SERVER" ]; then match=yes; fi
+            case "$n" in \*.*) [ "${FTP_SERVER#*.}" = "${n#*.}" ] && match=yes ;; esac
+          done
+          if [ "$match" = no ] && [ -n "$NAMES" ]; then
+            HOST=$(echo "$NAMES" | grep -v '^\*' | head -1)
+            echo "::notice::Certificate is not issued for the FTP_SERVER secret; using $HOST (set FTP_SERVER to this to skip the lookup)"
+          fi
+          echo "Using FTP host: $HOST"
+          echo "host=$HOST" >> "$GITHUB_OUTPUT"
+
+      # Uploads by md5 manifest (.deploy-manifest on the server): changed files are sent, removed
+      # files deleted, everything is sent if no manifest exists. Never by size or date — composer
+      # rewrites vendor/autoload.php at the same size on every build. lftp reconnects when the host
+      # drops the FTP session. The server keeps its own .env, storage/, root .htaccess (cPanel writes
+      # its PHP handler there), public/storage; never sent: video-styler/ (it runs on the Windows laptop).
+      - name: Upload over FTP
+        env:
+          FTP_SERVER: ${{ steps.ftp.outputs.host }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          LFTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          sudo apt-get install -y -qq lftp > /dev/null
+          # Passive mode without EPSV and IPv4 only: with EPSV, some cPanel FTP servers leave the data
+          # connection hanging (a directory listing that never returns). Short timeouts and few retries,
+          # so a stalled connection fails in minutes instead of holding the deploy for an hour.
+          OPEN="set xfer:clobber on; set ftp:ssl-force true; set ftp:ssl-protect-data true; set ftp:passive-mode true; set ftp:prefer-epsv false; set dns:order inet; set net:max-retries 5; set net:reconnect-interval-base 5; set net:timeout 30; open -u \"$FTP_USERNAME\" --env-password ftp://$FTP_SERVER"
+
+          find . -type f ! -path './.env' ! -path './.htaccess' ! -path './storage/*' ! -path './tests/*' \
+              ! -path './node_modules/*' ! -path './public/storage/*' ! -path './public/hot' \
+              ! -path './video-styler/*' ! -path './.git/*' ! -path './.github/*' \
+              ! -path './database/*.sqlite' ! -name '.git*' -print0 \
+            | sort -z | xargs -0 md5sum | sed 's#  \./#  #' > ../new.manifest
+
+          # The FTP folder must be the site folder (artisan, app/, vendor/, .env) — not public_html of the old site.
+          LISTING=$(timeout 180 lftp -c "$OPEN; cls -1 -a" 2> /dev/null || true)
+          echo "FTP folder contents:"; echo "$LISTING" | head -40
+          if [ -z "$LISTING" ]; then
+            echo "::warning::Could not list the FTP folder (the listing timed out). Uploading anyway; the folder was checked on earlier deploys."
+          fi
+          if echo "$LISTING" | grep -qx 'wp-config.php'; then
+            echo "::error::This FTP folder holds a WordPress site (wp-config.php). Point the FTP account at the new site's own folder — see DEPLOY.md."
+            exit 1
+          fi
+          if [ -n "$LISTING" ] && ! echo "$LISTING" | grep -qx '.env'; then
+            echo "::warning::No .env in the FTP folder yet. Create it in cPanel › File Manager (copy .env.example) before opening the site."
+          fi
+
+          timeout 180 lftp -c "$OPEN; get .deploy-manifest -o ../old.manifest" 2> /dev/null || : > ../old.manifest
+
+          {
+            echo "set cmd:fail-exit true"
+            echo "$OPEN"
+            # Folders Laravel writes to. They hold no tracked files, so the upload would never
+            # create them; mkdir -f is a no-op when they already exist.
+            for d in storage/app/public storage/framework/cache/data storage/framework/sessions \
+                     storage/framework/views storage/logs bootstrap/cache; do
+              echo "mkdir -p -f $d"
+            done
+            if [ -s ../old.manifest ]; then
+              comm -13 <(sort ../old.manifest) <(sort ../new.manifest) | cut -c35- > ../upload.txt
+              comm -23 <(cut -c35- ../old.manifest | sort) <(cut -c35- ../new.manifest | sort) > ../delete.txt
+              echo "Upload $(wc -l < ../upload.txt), delete $(wc -l < ../delete.txt)" >&2
+              while IFS= read -r f; do
+                d=$(dirname "$f"); [ "$d" != . ] && echo "mkdir -p -f \"$d\""
+                echo "put \"$f\" -o \"$f\""
+              done < ../upload.txt
+              while IFS= read -r f; do echo "rm -f \"$f\""; done < ../delete.txt
+            else
+              echo "No manifest on the server: uploading everything" >&2
+              echo "mirror -R --no-perms --parallel=4 -x '^\.env$' -x '^\.htaccess$' -x '^storage/' -x '^tests/' -x '^node_modules/' -x '(^|/)\.git' -x '^public/storage' -x '^public/hot$' -x '^video-styler/' -x '^database/.*\.sqlite$' ./ ./"
+            fi
+            echo "put ../new.manifest -o .deploy-manifest"   # last: a failed deploy is resent in full
+          } > ../deploy.lftp
+
+          # One retry: changed files are re-sent, and the manifest goes up only when everything did.
+          for attempt in 1 2 3 4; do
+            timeout 300 lftp -f ../deploy.lftp && break
+            [ "$attempt" = 4 ] && exit 1
+            echo "::warning::Upload stalled (attempt $attempt); retrying."
+            sleep 10
+          done
+
+      - name: Clear caches and update database
+        if: ${{ vars.SITE_URL != '' }}
+        continue-on-error: true
+        run: |
+          curl -fsS --connect-timeout 20 --retry 3 --retry-all-errors -X POST \
+            -H "Accept: application/json" -H "X-System-Token: ${{ secrets.SYSTEM_TOKEN }}" \
+            "${{ vars.SITE_URL }}/api/after-deploy"

@@ -1,5 +1,5 @@
 <x-layout title="Posts" wide>
-    @php($tabs = ['' => 'All', 'scheduled' => 'Scheduled', 'publishing' => 'Publishing', 'published' => 'Published', 'failed' => 'Failed'])
+    @php($tabs = ['' => 'All', 'awaiting' => 'Awaiting approval', 'scheduled' => 'Scheduled', 'publishing' => 'Publishing', 'published' => 'Published', 'failed' => 'Failed'])
 
     <div class="mb-5 flex flex-wrap items-center justify-between gap-4">
         <nav class="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 text-sm">
