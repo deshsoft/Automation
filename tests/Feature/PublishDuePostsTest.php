@@ -64,4 +64,20 @@ class PublishDuePostsTest extends TestCase
         $this->assertNull($old->fresh()->media_path);
         $this->assertSame('media/new.jpg', $recent->fresh()->media_path);
     }
+
+    public function test_prune_media_keeps_files_of_failed_posts(): void
+    {
+        Storage::fake('public');
+        Storage::disk('public')->put('media/failed.mp4', 'x');
+        Storage::disk('public')->put('media/partly.mp4', 'x');
+        $failed = Post::factory()->create(['status' => PostStatus::Failed, 'media_path' => 'media/failed.mp4', 'updated_at' => now()->subDays(30)]);
+        $partly = Post::factory()->create(['status' => PostStatus::PartiallyFailed, 'media_path' => 'media/partly.mp4', 'updated_at' => now()->subDays(30)]);
+
+        $this->artisan('posts:prune-media')->assertSuccessful();
+
+        Storage::disk('public')->assertExists('media/failed.mp4');
+        Storage::disk('public')->assertExists('media/partly.mp4');
+        $this->assertSame('media/failed.mp4', $failed->fresh()->media_path);
+        $this->assertSame('media/partly.mp4', $partly->fresh()->media_path);
+    }
 }
