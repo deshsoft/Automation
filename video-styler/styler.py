@@ -685,7 +685,7 @@ def upload_to_automation(video: Path, srt: Path) -> str | None:
 
 
 PENDING = HERE / "pending_uploads.json"
-RETRY_SECONDS = 600
+RETRY_SECONDS = 300
 
 
 def pending_uploads() -> list[dict]:
@@ -700,7 +700,7 @@ def save_pending(items: list[dict]) -> None:
 
 
 def send_or_queue(video: Path, srt: Path) -> bool:
-    """Uploads to Automation; on failure keeps it in pending_uploads.json so it is retried every 10 minutes."""
+    """Uploads to Automation; on failure keeps it in pending_uploads.json so it is retried every 5 minutes."""
     try:
         link = upload_to_automation(video, srt)
         if link:
