@@ -4,7 +4,7 @@
 #
 # Secrets:   FTP_SERVER (altar40.supremepanel40.com), FTP_USERNAME, FTP_PASSWORD,
 #            SYSTEM_TOKEN (same as the server .env)
-# Variable:  SITE_URL (https://automation.deshsoft.com) — turns on the after-deploy step
+# Variable:  SITE_URL (optional, defaults to https://automation.deshsoft.com)
 name: Test and deploy
 
 on:
@@ -155,9 +155,8 @@ jobs:
           done
 
       - name: Clear caches and update database
-        if: ${{ vars.SITE_URL != '' }}
         continue-on-error: true
         run: |
           curl -fsS --connect-timeout 20 --retry 3 --retry-all-errors -X POST \
             -H "Accept: application/json" -H "X-System-Token: ${{ secrets.SYSTEM_TOKEN }}" \
-            "${{ vars.SITE_URL }}/api/after-deploy"
+            "${{ vars.SITE_URL || 'https://automation.deshsoft.com' }}/api/after-deploy"
