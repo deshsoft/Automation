@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Enums\Platform;
 use App\Enums\PostStatus;
 use App\Models\Post;
 use App\Models\SocialAccount;
@@ -97,5 +98,26 @@ class ImportStyledVideosTest extends TestCase
 
         $targets = Post::sole()->targets->pluck('social_account_id')->sort()->values()->all();
         $this->assertSame([$facebook->id, $youtube->id], $targets);
+    }
+
+    public function test_several_pages_are_posted_half_an_hour_apart_with_their_own_captions(): void
+    {
+        $west = SocialAccount::factory()->create(['name' => 'Jamat-E Islami Mirpur West']);
+        $tolarbag = SocialAccount::factory()->create(['name' => 'Jamat Uttor Tolarbug, Mirpur-1', 'user_id' => $west->user_id]);
+        File::put("{$this->incoming}/clip_styled.mp4", 'video');
+        File::put("{$this->incoming}/clip_styled.post.json", json_encode([
+            'caption' => 'মূল ক্যাপশন',
+            'accounts' => ['Jamat-E Islami Mirpur West', 'Jamat Uttor Tolarbug, Mirpur-1'],
+            'captions' => ['Jamat Uttor Tolarbug, Mirpur-1' => 'টোলারবাগের ক্যাপশন'],
+            'scheduled_at' => now(config('app.display_timezone'))->addHours(2)->format('Y-m-d H:i'),
+        ]));
+
+        $this->artisan('styled:import')->assertSuccessful();
+
+        $post = Post::sole();
+        $this->assertSame(1800, $post->stagger_seconds);
+        $targets = $post->targets->keyBy('social_account_id');
+        $this->assertSame('মূল ক্যাপশন', $targets[$west->id]->caption(Platform::Facebook));
+        $this->assertSame('টোলারবাগের ক্যাপশন', $targets[$tolarbag->id]->caption(Platform::Facebook));
     }
 }

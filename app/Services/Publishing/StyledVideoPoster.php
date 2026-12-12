@@ -19,10 +19,16 @@ use InvalidArgumentException;
  */
 class StyledVideoPoster
 {
+    private const GAP_BETWEEN_ACCOUNTS_SECONDS = 30 * 60;
+
     public function __construct(private PostDispatcher $dispatcher) {}
 
     /**
-     * @param  array{title?: ?string, caption?: ?string, accounts?: ?array<int, string>, scheduled_at?: ?string}  $settings
+     * Several accounts are posted 30 minutes apart, each with its own caption when
+     * "captions" names one for it (account name => caption), so the same video on
+     * several pages does not look like copied content.
+     *
+     * @param  array{title?: ?string, caption?: ?string, accounts?: ?array<int, string>, captions?: ?array<string, string>, scheduled_at?: ?string}  $settings
      *
      * @throws InvalidArgumentException when accounts are named but none of them exists
      */
@@ -51,8 +57,8 @@ class StyledVideoPoster
             'media_path' => $mediaPath,
             'media_type' => Post::MEDIA_VIDEO,
             'media_mime' => $mediaMime,
-            'options' => [],
-            'stagger_seconds' => 60,
+            'options' => array_filter(['account_captions' => $this->accountCaptions($owner, (array) ($settings['captions'] ?? []))]),
+            'stagger_seconds' => self::GAP_BETWEEN_ACCOUNTS_SECONDS,
             'status' => $status,
             'scheduled_at' => $status === PostStatus::Scheduled ? $scheduledAt : null,
         ]);
@@ -97,6 +103,29 @@ class StyledVideoPoster
             ->implode(' ');
 
         return Str::limit($text, 2000, '');
+    }
+
+    /**
+     * Account id => caption, for the accounts the "captions" setting names.
+     *
+     * @param  array<string, mixed>  $captions
+     * @return array<int, string>
+     */
+    private function accountCaptions(User $owner, array $captions): array
+    {
+        $byAccount = [];
+
+        foreach ($captions as $name => $caption) {
+            if (! is_string($name) || ! is_string($caption) || blank($caption)) {
+                continue;
+            }
+
+            foreach ($this->matchingAccounts($owner, [$name]) as $account) {
+                $byAccount[$account->id] = $caption;
+            }
+        }
+
+        return $byAccount;
     }
 
     /**

@@ -130,7 +130,7 @@ class YouTubePublisher implements Publisher
                 'id' => $target->platform_post_id,
                 'snippet' => array_filter([
                     'title' => $post->resolvedTitle(),
-                    'description' => mb_substr($post->captionFor(Platform::YouTube), 0, 5000),
+                    'description' => mb_substr($target->caption(Platform::YouTube), 0, 5000),
                     'tags' => $post->option('youtube.tags', []),
                     'categoryId' => (string) config('services.youtube.category_id'),
                 ], fn (mixed $value) => $value !== []),
@@ -161,7 +161,7 @@ class YouTubePublisher implements Publisher
             ->post('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', [
                 'snippet' => array_filter([
                     'title' => $post->resolvedTitle(),
-                    'description' => mb_substr($post->captionFor(Platform::YouTube), 0, 5000),
+                    'description' => mb_substr($target->caption(Platform::YouTube), 0, 5000),
                     'tags' => $post->option('youtube.tags', []),
                     'categoryId' => (string) config('services.youtube.category_id'),
                 ], fn (mixed $value) => $value !== []),

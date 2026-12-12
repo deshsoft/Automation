@@ -71,4 +71,15 @@ class PostTarget extends Model
     {
         $this->update(['state' => array_merge($this->state ?? [], $values)]);
     }
+
+    /**
+     * The caption this account posts: its own caption when the post has one for it,
+     * otherwise the platform's caption.
+     */
+    public function caption(Platform $platform): string
+    {
+        $own = $this->post->option('account_captions.'.$this->social_account_id);
+
+        return filled($own) ? (string) $own : $this->post->captionFor($platform);
+    }
 }

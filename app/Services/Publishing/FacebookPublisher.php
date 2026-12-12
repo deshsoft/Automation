@@ -32,7 +32,7 @@ class FacebookPublisher implements Publisher
 
         $post = $target->post;
         $account = $target->socialAccount;
-        $caption = $post->captionFor(Platform::Facebook);
+        $caption = $target->caption(Platform::Facebook);
         $place = (string) $post->option('location_id');
 
         if (filled($post->option('link'))) {
@@ -162,7 +162,7 @@ class FacebookPublisher implements Publisher
         $field = $post->isVideo() && blank($post->option('link')) ? 'description' : 'message';
 
         $response = Http::asForm()->connectTimeout(10)->timeout(60)->post($this->url((string) $target->platform_post_id), [
-            $field => $post->captionFor(Platform::Facebook),
+            $field => $target->caption(Platform::Facebook),
             'access_token' => $account->access_token,
         ]);
 
