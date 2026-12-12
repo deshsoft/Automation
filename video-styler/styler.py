@@ -673,6 +673,8 @@ def upload_to_automation(video: Path, srt: Path, settings: dict | None = None) -
     boundary = uuid.uuid4().hex
     body = []
     for field, path, mime in (("video", video, "video/mp4"), ("srt", srt, "text/plain")):
+        if not path.exists():
+            continue
         body.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{path.name}"\r\n'
                     f"Content-Type: {mime}\r\n\r\n".encode() + path.read_bytes() + b"\r\n")
     settings = settings or {}
@@ -735,47 +737,67 @@ def try_upload(source: Path) -> bool:
     return True
 
 
+STATE = HERE / "state.json"  # flags per inbox video: {"name.mp4": {"stage": "uploading", "failures": 2, "next_try": 1765...}}
+
+
+def load_state() -> dict:
+    try:
+        return json.loads(STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state: dict) -> None:
+    STATE.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def watch() -> None:
+    """Inbox in, Output out. A video stays in Inbox (flagged in state.json) until the server confirms the
+    upload; only then it moves to Inbox/done. With "ready": true in its .post.json it is uploaded as it is,
+    without styling (for videos that are already finished)."""
     import traceback
 
     INBOX.mkdir(exist_ok=True)
     done = INBOX / "done"
     failed = INBOX / "failed"
-    uploading = INBOX / "uploading"  # styled, waiting until the server confirms the upload
-    for folder in (done, failed, uploading):
+    for folder in (done, failed):
         folder.mkdir(exist_ok=True)
-    for f in failed.iterdir():  # each start retries videos that failed before
-        if f.is_file():
-            shutil.move(str(f), INBOX / f.name)
+    old_uploading = INBOX / "uploading"  # earlier versions kept waiting uploads here
+    for folder in (failed, old_uploading):
+        if folder.exists():
+            for f in folder.iterdir():  # each start retries videos that failed before
+                if f.is_file():
+                    shutil.move(str(f), INBOX / f.name)
     log(f"Watching {INBOX}  -> output {OUTPUT}  (Ctrl+C to stop)")
     sizes: dict[Path, int] = {}
     code_stamp = Path(__file__).stat().st_mtime
-    failures: dict[str, int] = {}  # uploads not yet confirmed: failed tries and when to try next
-    next_try: dict[str, float] = {}
+    state = load_state()
 
     def upload_or_wait(f: Path) -> None:
         if try_upload(f):
-            failures.pop(f.name, None)
-            next_try.pop(f.name, None)
+            state.pop(f.name, None)
+            save_state(state)
             move_with_companions(f, done)
             return
-        if f.parent != uploading:
-            move_with_companions(f, uploading)
-        failures[f.name] = failures.get(f.name, 0) + 1
-        wait = retry_wait(failures[f.name])
-        next_try[f.name] = time.time() + wait
+        flag = state.setdefault(f.name, {"stage": "uploading", "failures": 0})
+        flag["failures"] += 1
+        wait = retry_wait(flag["failures"])
+        flag["next_try"] = time.time() + wait
+        save_state(state)
         log(f"  Next upload try for {f.name} in {wait // 60} min")
 
     while True:
         if Path(__file__).stat().st_mtime != code_stamp:  # updated code: start.bat restarts us
             log("Program updated, restarting")
             sys.exit(3)
-        for f in sorted(uploading.iterdir()):  # uploads not yet confirmed go again by themselves
-            if f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS and time.time() >= next_try.get(f.name, 0):
-                log(f"Retrying upload {f.name}")
-                upload_or_wait(uploading / f.name)
         for f in sorted(INBOX.iterdir()):
             if not f.is_file() or f.suffix.lower() not in VIDEO_EXTENSIONS:
+                continue
+            flag = state.get(f.name)
+            if flag and flag.get("stage") == "uploading":  # already styled, upload not yet confirmed
+                if time.time() >= flag.get("next_try", 0):
+                    log(f"Retrying upload {f.name}")
+                    upload_or_wait(f)
                 continue
             size = f.stat().st_size
             if sizes.get(f) != size:  # still being copied
@@ -785,14 +807,21 @@ def watch() -> None:
             srt = f.with_suffix(".srt")
             try:
                 log(f"Start {f.name} (processing)")
-                style_video(f, srt if srt.exists() else None)
-                log(f"Styled {f.name}, uploading")
+                if post_settings(f).get("ready"):  # finished video: no styling, upload as it is
+                    shutil.copy2(f, OUTPUT / f"{f.stem}_styled.mp4")
+                    if srt.exists():
+                        shutil.copy2(srt, OUTPUT / srt.name)
+                    log(f"  {f.name} is marked ready, uploading without styling")
+                else:
+                    style_video(f, srt if srt.exists() else None)
+                    log(f"Styled {f.name}, uploading")
             except Exception as error:
                 log(f"  FAILED {f.name}: {error}\n{traceback.format_exc()}")
                 move_with_companions(f, failed)
                 continue
-            # only a confirmed upload counts as complete; until then it waits in uploading/
-            upload_or_wait(f)
+            state[f.name] = {"stage": "uploading", "failures": 0}
+            save_state(state)
+            upload_or_wait(f)  # only a confirmed upload counts as complete
         time.sleep(5)
 
 
