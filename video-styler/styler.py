@@ -76,6 +76,10 @@ STYLE = {
     # Google Gemini (AI Studio key, free tier): used when set and no ElevenLabs key.
     "gemini_api_key": "",
     "gemini_model": "models/gemini-3.5-transcribe",
+    # Rewrite each subtitle as clean standard Bengali (no "আ/উ", repeats or dialect spelling),
+    # keeping the speaker's meaning. Needs the Gemini key.
+    "clean_subtitles": True,
+    "gemini_text_model": "models/gemini-flash-latest",
     # Finished videos are sent here and wait for approval (set the token in style.json;
     # the same value goes in STYLER_TOKEN in the Automation server's .env).
     "automation_url": "https://automation.deshsoft.com",
@@ -209,7 +213,7 @@ def transcribe_gemini(video: Path) -> list[dict]:
     errors = []
     for config in attempts:
         body = {"model": STYLE["gemini_model"],
-                "input": [{"type": "file", "file_uri": file["uri"], "mime_type": "audio/flac"}],
+                "input": [{"type": "audio", "uri": file["uri"], "mime_type": "audio/flac"}],
                 "generation_config": {"transcription_config": config}}
         try:
             result, _ = gemini_request(f"{GEMINI}/v1beta/interactions", json.dumps(body).encode(),
@@ -318,6 +322,51 @@ def group_captions(words: list[dict]) -> list[list[dict]]:
     if current:
         captions.append(current)
     return captions
+
+
+CLEAN_PROMPT = """তুমি একজন বাংলা ভিডিও সাবটাইটেল সম্পাদক। নিচে একটা ভিডিওর সাবটাইটেল লাইনগুলো JSON তালিকায় আছে,
+কথা শুনে স্বয়ংক্রিয়ভাবে লেখা, তাই ভুল বানান, আঞ্চলিক উচ্চারণ, "আ", "উ", "মানে" ধরনের থেমে থাকা শব্দ আর পুনরাবৃত্তি আছে।
+প্রতিটা লাইন শুদ্ধ, সহজ, প্রমিত বাংলায় নতুন করে লেখো:
+- বক্তার মূল কথা আর অর্থ ঠিক রাখো, নিজের কোনো কথা যোগ করবে না।
+- থেমে থাকা শব্দ, অপ্রয়োজনীয় পুনরাবৃত্তি বাদ দাও, ভুল শোনা শব্দ প্রসঙ্গ দেখে ঠিক করো।
+- সংখ্যা ও টাকার পরিমাণ পরিষ্কার করে লেখো (যেমন "এক হাজার টাকায়")।
+- আশেপাশের মানুষের সাথে ব্যক্তিগত কথা (যেমন "খাবো না বাবা", "শোনো") মূল বক্তব্যের অংশ নয়, সেগুলোর জায়গায় "" দাও।
+  তবে সেই প্রসঙ্গ বক্তব্যের শুরুর ভূমিকা হলে ছোট করে রাখো (যেমন "খেতে খেতে একটা কথা মনে পড়লো, তাই আপনাদের সাথে শেয়ার করি")।
+- বক্তা যে সংখ্যা/অঙ্ক বলেছেন হুবহু সেটাই রাখো; একটা অঙ্ক বলে থেমে আরেকটায় গেলে শেষে যেটা বলেছেন সেটা নাও।
+- তালিকার মতো ধাপে ধাপে বলা কথা (এক হাজার, এক লাখ, এক কোটি...) প্রতিটা আলাদা লাইনে রাখো, জোড়া লাগাবে না।
+- লাইনে কাজের কোনো কথা না থাকলে "" দাও।
+- প্রতিটা লাইন ছোট রাখো, সর্বোচ্চ ৮টা শব্দ।
+- ঠিক একই সংখ্যক লাইন, একই ক্রমে, শুধু JSON স্ট্রিং তালিকা হিসেবে ফেরত দাও।
+
+লাইনগুলো:
+"""
+
+
+def clean_captions(captions: list[list[dict]]) -> list[list[dict]]:
+    """Uses Gemini to turn word-for-word speech into clean subtitle lines, keeping each line's timing."""
+    texts = [" ".join(w["word"] for w in c) for c in captions]
+    body = {"contents": [{"parts": [{"text": CLEAN_PROMPT + json.dumps(texts, ensure_ascii=False)}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
+    result, _ = gemini_request(f"{GEMINI}/v1beta/{STYLE['gemini_text_model']}:generateContent",
+                               json.dumps(body).encode(), {"Content-Type": "application/json"})
+    cleaned = json.loads(result["candidates"][0]["content"]["parts"][0]["text"])
+    if not isinstance(cleaned, list) or len(cleaned) != len(captions):
+        raise RuntimeError(f"cleaner returned {len(cleaned) if isinstance(cleaned, list) else 'no'} lines for {len(captions)}")
+    out = []
+    for caption, text in zip(captions, cleaned):
+        new_words = str(text).split()
+        if not new_words:
+            continue
+        start, end = caption[0]["start"], caption[-1]["end"]
+        total = sum(len(w) for w in new_words)
+        t = start
+        words = []
+        for w in new_words:  # spread the line's time over the new words for the highlight
+            d = (end - start) * len(w) / total
+            words.append({"start": t, "end": t + d, "word": w})
+            t += d
+        out.append(words)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -552,6 +601,11 @@ def style_video(video: Path, srt: Path | None = None) -> Path:
     print("  1/3 subtitles…")
     words = read_srt(srt) if srt else transcribe(video)
     captions = group_captions(words)
+    if not srt and STYLE.get("clean_subtitles") and STYLE.get("gemini_api_key"):
+        try:
+            captions = clean_captions(captions)
+        except Exception as error:  # keep the word-for-word subtitles rather than fail
+            print(f"  subtitle clean-up skipped: {error}")
     out = OUTPUT / f"{video.stem}_styled.mp4"
     write_srt(captions, OUTPUT / f"{video.stem}.srt")
 
