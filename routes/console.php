@@ -7,6 +7,8 @@ use Illuminate\Support\Facades\Schedule;
  * On cPanel, one cron job runs everything:
  * * * * * * cd /home/USER/app && php artisan schedule:run >> /dev/null 2>&1
  */
+Schedule::command('styled:import')->everyMinute()->withoutOverlapping(10);
+
 Schedule::command('posts:publish-due')->everyMinute()->withoutOverlapping(10);
 
 Schedule::command('queue:work --stop-when-empty --max-time=50 --timeout=900')

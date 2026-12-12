@@ -84,6 +84,12 @@ STYLE = {
     # the same value goes in STYLER_TOKEN in the Automation server's .env).
     "automation_url": "https://automation.deshsoft.com",
     "automation_token": "",
+    # FTP drop (preferred when set): the video, its SRT and NAME.post.json go into the server's
+    # storage/app/incoming folder, and Automation turns them into a post (styled:import).
+    "ftp_host": "",  # e.g. ftp.deshsoft.com
+    "ftp_user": "",
+    "ftp_password": "",
+    "ftp_tls": True,  # FTPS; set false only if the server has no TLS on FTP
     "whisper_device": "cpu",  # "cuda" only on a newer NVIDIA card (RTX, 6 GB+)
 }
 
@@ -720,6 +726,41 @@ def move_with_companions(video: Path, folder: Path) -> None:
         shutil.move(str(path), folder / path.name)
 
 
+def upload_via_ftp(video: Path, srt: Path, settings: dict) -> dict:
+    """Uploads video, SRT and NAME.post.json (last: it tells the server the upload is complete)."""
+    import ftplib
+    import io
+
+    ftp = ftplib.FTP_TLS(timeout=120) if STYLE.get("ftp_tls", True) else ftplib.FTP(timeout=120)
+    ftp.connect(STYLE["ftp_host"], int(STYLE.get("ftp_port", 21)))
+    ftp.login(STYLE["ftp_user"], STYLE["ftp_password"])
+    if isinstance(ftp, ftplib.FTP_TLS):
+        ftp.prot_p()
+    try:
+        def put(name: str, data) -> None:  # temporary name first, so the server never sees half a file
+            ftp.storbinary(f"STOR {name}.part", data, blocksize=1024 * 256)
+            try:
+                ftp.delete(name)
+            except ftplib.error_perm:
+                pass
+            ftp.rename(f"{name}.part", name)
+
+        with video.open("rb") as f:
+            put(video.name, f)
+        if srt.exists():
+            with srt.open("rb") as f:
+                put(f"{video.stem}.srt", f)
+        put(f"{video.stem}.post.json", io.BytesIO(json.dumps(settings, ensure_ascii=False).encode("utf-8")))
+    finally:
+        try:
+            ftp.quit()
+        except Exception:
+            ftp.close()
+    when = settings.get("scheduled_at")
+    return {"status": "uploaded by FTP, Automation posts it within a minute",
+            "scheduled_at": when, "review_url": STYLE.get("automation_url", "")}
+
+
 def try_upload(source: Path) -> bool:
     """Sends the styled copy of an inbox video to Automation. True once the server has accepted it."""
     styled = OUTPUT / f"{source.stem}_styled.mp4"
@@ -727,7 +768,11 @@ def try_upload(source: Path) -> bool:
         log(f"  Styled file missing for {source.name}")
         return False
     try:
-        result = upload_to_automation(styled, OUTPUT / f"{source.stem}.srt", post_settings(source))
+        srt, settings = OUTPUT / f"{source.stem}.srt", post_settings(source)
+        if STYLE.get("ftp_host"):
+            result = upload_via_ftp(styled, srt, settings)
+        else:
+            result = upload_to_automation(styled, srt, settings)
     except Exception as error:
         log(f"  Upload to Automation failed: {error}")
         return False
