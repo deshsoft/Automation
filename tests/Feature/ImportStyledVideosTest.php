@@ -81,4 +81,21 @@ class ImportStyledVideosTest extends TestCase
         $this->assertFileExists("{$this->incoming}/failed/clip_styled.mp4");
         $this->assertFileExists("{$this->incoming}/failed/clip_styled.error");
     }
+
+    public function test_near_account_name_finds_the_page_and_its_namesakes(): void
+    {
+        $facebook = SocialAccount::factory()->create(['name' => 'Jamat-E Islami Mirpur West']);
+        $youtube = SocialAccount::factory()->create(['name' => 'Jamat-E Islami Mirpur West']);
+        SocialAccount::factory()->create(['name' => 'Jamat Uttor Tolarbug, Mirpur-1']);
+        File::put("{$this->incoming}/clip_styled.mp4", 'video');
+        File::put("{$this->incoming}/clip_styled.post.json", json_encode([
+            'accounts' => ['Jamaat-e-Islami Mirpur West'],
+            'scheduled_at' => now(config('app.display_timezone'))->addHours(2)->format('Y-m-d H:i'),
+        ]));
+
+        $this->artisan('styled:import')->assertSuccessful();
+
+        $targets = Post::sole()->targets->pluck('social_account_id')->sort()->values()->all();
+        $this->assertSame([$facebook->id, $youtube->id], $targets);
+    }
 }

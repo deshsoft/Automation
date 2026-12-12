@@ -100,21 +100,56 @@ class StyledVideoPoster
     }
 
     /**
-     * The owner's active accounts whose name matches one of the given names (case-insensitive).
+     * The owner's active accounts whose name matches one of the given names. Names are
+     * compared without case, spaces or punctuation, and a near spelling is accepted
+     * ("Jamaat-e-Islami Mirpur West" finds "Jamat-E Islami Mirpur West"): for each
+     * wanted name the closest accounts win when they are within a few letters of it.
      *
      * @param  array<int, string>  $names
      * @return Collection<int, SocialAccount>
      */
     private function matchingAccounts(User $owner, array $names): Collection
     {
-        $wanted = collect($names)->map(fn (string $name) => mb_strtolower(trim($name)))->filter();
+        $wanted = collect($names)->map(fn (string $name) => $this->comparableName($name))->filter()->unique();
 
         if ($wanted->isEmpty()) {
             return new Collection;
         }
 
-        return $owner->socialAccounts()->active()->get()
-            ->filter(fn (SocialAccount $account) => $wanted->contains(mb_strtolower(trim((string) $account->name))))
-            ->values();
+        $accounts = $owner->socialAccounts()->active()->get();
+        $matched = new Collection;
+
+        foreach ($wanted as $name) {
+            $distances = $accounts->mapWithKeys(fn (SocialAccount $account) => [
+                $account->id => levenshtein($name, $this->comparableName((string) $account->name)),
+            ]);
+            $closest = $distances->min();
+
+            if ($closest === null || $closest > $this->allowedTypos($name)) {
+                continue;
+            }
+
+            $matched = $matched->merge($accounts->filter(fn (SocialAccount $account) => $distances[$account->id] === $closest));
+        }
+
+        return $matched->unique('id')->values();
+    }
+
+    /**
+     * Lower case letters and digits only, so spacing and punctuation never decide a match.
+     */
+    private function comparableName(string $name): string
+    {
+        return (string) preg_replace('/[^\\p{L}\\p{N}]+/u', '', mb_strtolower(trim($name)));
+    }
+
+    /**
+     * About one wrong letter in five, at most three, and none for very short names.
+     */
+    private function allowedTypos(string $name): int
+    {
+        $length = mb_strlen($name);
+
+        return $length < 5 ? 0 : min(3, intdiv($length, 5));
     }
 }
