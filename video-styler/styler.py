@@ -73,6 +73,9 @@ STYLE = {
     # Paste an ElevenLabs API key here (or in style.json) to use ElevenLabs Scribe instead of
     # Whisper: far better Bengali, including regional speech.
     "elevenlabs_api_key": "",
+    # Google Gemini (AI Studio key, free tier): used when set and no ElevenLabs key.
+    "gemini_api_key": "",
+    "gemini_model": "models/gemini-3.5-transcribe",
     # Finished videos are sent here and wait for approval (set the token in style.json;
     # the same value goes in STYLER_TOKEN in the Automation server's .env).
     "automation_url": "https://automation.deshsoft.com",
@@ -162,10 +165,91 @@ def transcribe_elevenlabs(video: Path) -> list[dict]:
             for w in data.get("words", []) if w.get("type") == "word" and w["text"].strip()]
 
 
+GEMINI = "https://generativelanguage.googleapis.com"
+
+
+def gemini_request(url: str, body: bytes, headers: dict, method: str = "POST") -> tuple[dict, dict]:
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(url, data=body, method=method,
+                                     headers={"x-goog-api-key": STYLE["gemini_api_key"], **headers})
+    try:
+        with urllib.request.urlopen(request, timeout=900) as response:
+            raw = response.read()
+            return (json.loads(raw) if raw else {}), dict(response.headers)
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(f"Gemini HTTP {error.code}: {error.read().decode(errors='replace')[:800]}") from None
+
+
+def transcribe_gemini(video: Path) -> list[dict]:
+    """Gemini 3.5 Transcribe: upload the audio with the Files API, then ask for word timestamps."""
+    audio = extract_audio(video, "flac")
+    _, headers = gemini_request(f"{GEMINI}/upload/v1beta/files", json.dumps({"file": {"display_name": video.stem}}).encode(), {
+        "X-Goog-Upload-Protocol": "resumable", "X-Goog-Upload-Command": "start",
+        "X-Goog-Upload-Header-Content-Length": str(len(audio)), "X-Goog-Upload-Header-Content-Type": "audio/flac",
+        "Content-Type": "application/json"})
+    upload_url = next(v for k, v in headers.items() if k.lower() == "x-goog-upload-url")
+    uploaded, _ = gemini_request(upload_url, audio, {
+        "X-Goog-Upload-Offset": "0", "X-Goog-Upload-Command": "upload, finalize", "Content-Type": "audio/flac"})
+    file = uploaded["file"]
+    for _ in range(60):  # wait until the file is ready
+        if file.get("state", "ACTIVE") == "ACTIVE":
+            break
+        time.sleep(2)
+        file, _ = gemini_request(f"{GEMINI}/v1beta/{file['name']}", None, {}, "GET")
+
+    # The docs show these fields separately; try the likely combinations until one is accepted.
+    attempts = [
+        {"language_codes": ["bn-BD"], "mode": {"type": "verbatim", "timestamp_granularities": ["word"]}},
+        {"language_codes": ["bn-IN"], "mode": {"type": "verbatim", "timestamp_granularities": ["word"]}},
+        {"language_codes": [], "mode": {"type": "verbatim", "timestamp_granularities": ["word"]}},
+        {"language_codes": ["bn-BD"], "mode": {"type": "verbatim"}, "timestamp_granularities": ["word"]},
+    ]
+    errors = []
+    for config in attempts:
+        body = {"model": STYLE["gemini_model"],
+                "input": [{"type": "file", "file_uri": file["uri"], "mime_type": "audio/flac"}],
+                "generation_config": {"transcription_config": config}}
+        try:
+            result, _ = gemini_request(f"{GEMINI}/v1beta/interactions", json.dumps(body).encode(),
+                                       {"Content-Type": "application/json"})
+        except RuntimeError as error:
+            errors.append(str(error))
+            continue
+        for _ in range(180):  # long audio may finish asynchronously
+            if result.get("status", "completed") == "completed":
+                break
+            time.sleep(5)
+            result, _ = gemini_request(f"{GEMINI}/v1beta/{result['id']}", None, {}, "GET")
+
+        words = []
+
+        def collect(node) -> None:
+            if isinstance(node, dict):
+                if node.get("type") == "word_info" and "start_offset" in node:
+                    words.append({"start": float(str(node["start_offset"]).rstrip("s")),
+                                  "end": float(str(node["end_offset"]).rstrip("s")),
+                                  "word": str(node.get("text", "")).strip()})
+                for value in node.values():
+                    collect(value)
+            elif isinstance(node, list):
+                for value in node:
+                    collect(value)
+
+        collect(result)
+        if words:
+            return sorted(words, key=lambda w: w["start"])
+        errors.append("no word timestamps in response: " + json.dumps(result, ensure_ascii=False)[:800])
+    raise RuntimeError("Gemini transcription failed: " + " | ".join(errors))
+
+
 def transcribe(video: Path) -> list[dict]:
-    """Returns words: [{start, end, word}] from ElevenLabs (if a key is set) or local Whisper."""
+    """Returns words: [{start, end, word}] from ElevenLabs or Gemini (if a key is set), else local Whisper."""
     if STYLE.get("elevenlabs_api_key"):
         return clean_words(transcribe_elevenlabs(video))
+    if STYLE.get("gemini_api_key"):
+        return clean_words(transcribe_gemini(video))
 
     import numpy as np
     from faster_whisper import WhisperModel
