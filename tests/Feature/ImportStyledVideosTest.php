@@ -85,8 +85,8 @@ class ImportStyledVideosTest extends TestCase
     public function test_near_account_name_finds_the_page_and_its_namesakes(): void
     {
         $facebook = SocialAccount::factory()->create(['name' => 'Jamat-E Islami Mirpur West']);
-        $youtube = SocialAccount::factory()->create(['name' => 'Jamat-E Islami Mirpur West']);
-        SocialAccount::factory()->create(['name' => 'Jamat Uttor Tolarbug, Mirpur-1']);
+        $youtube = SocialAccount::factory()->create(['name' => 'Jamat-E Islami Mirpur West', 'user_id' => $facebook->user_id]);
+        SocialAccount::factory()->create(['name' => 'Jamat Uttor Tolarbug, Mirpur-1', 'user_id' => $facebook->user_id]);
         File::put("{$this->incoming}/clip_styled.mp4", 'video');
         File::put("{$this->incoming}/clip_styled.post.json", json_encode([
             'accounts' => ['Jamaat-e-Islami Mirpur West'],
