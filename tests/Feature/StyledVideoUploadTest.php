@@ -48,6 +48,40 @@ class StyledVideoUploadTest extends TestCase
         Queue::assertNothingPushed();
     }
 
+    public function test_styled_video_with_accounts_and_time_is_scheduled(): void
+    {
+        Queue::fake();
+        $page = SocialAccount::factory()->create(['name' => 'Jamaat-e-Islami Mirpur West']);
+
+        $response = $this->withToken('secret-token')->post(route('api.styled-videos.store'), [
+            'video' => UploadedFile::fake()->create('a_styled.mp4', 2048, 'video/mp4'),
+            'caption' => 'মূল ক্যাপশন',
+            'accounts' => ['jamaat-e-islami mirpur west'],
+            'scheduled_at' => now(config('app.display_timezone'))->addHours(3)->format('Y-m-d H:i'),
+        ]);
+
+        $response->assertCreated()->assertJson(['status' => PostStatus::Scheduled->value]);
+        $post = Post::sole();
+        $this->assertTrue($post->user->is($page->user));
+        $this->assertSame(PostStatus::Scheduled, $post->status);
+        $this->assertSame('মূল ক্যাপশন', $post->caption);
+        $this->assertNotNull($post->scheduled_at);
+        $this->assertSame([$page->id], $post->targets->pluck('social_account_id')->all());
+        Queue::assertNothingPushed();
+    }
+
+    public function test_unknown_account_name_is_rejected(): void
+    {
+        SocialAccount::factory()->create(['name' => 'Some Page']);
+
+        $this->withToken('secret-token')->post(route('api.styled-videos.store'), [
+            'video' => UploadedFile::fake()->create('a.mp4', 10, 'video/mp4'),
+            'accounts' => ['No Such Page'],
+        ])->assertStatus(422);
+
+        $this->assertSame(0, Post::count());
+    }
+
     public function test_wrong_or_missing_token_is_rejected(): void
     {
         User::factory()->create();

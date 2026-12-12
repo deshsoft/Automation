@@ -663,10 +663,10 @@ def log(message: str) -> None:
             pass
 
 
-def upload_to_automation(video: Path, srt: Path) -> str | None:
-    """Sends the finished video + SRT to Automation; returns the review link."""
+def upload_to_automation(video: Path, srt: Path, settings: dict | None = None) -> dict | None:
+    """Sends the finished video + SRT (+ caption, accounts, schedule time) to Automation; returns the server's answer."""
     if not STYLE.get("automation_token"):
-        return None
+        return {"status": "not sent (no automation_token)"}
     import urllib.request
     import uuid
 
@@ -675,63 +675,59 @@ def upload_to_automation(video: Path, srt: Path) -> str | None:
     for field, path, mime in (("video", video, "video/mp4"), ("srt", srt, "text/plain")):
         body.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{path.name}"\r\n'
                     f"Content-Type: {mime}\r\n\r\n".encode() + path.read_bytes() + b"\r\n")
+    settings = settings or {}
+    fields = [("title", settings.get("title")), ("caption", settings.get("caption")),
+              ("scheduled_at", settings.get("scheduled_at"))]
+    fields += [("accounts[]", name) for name in settings.get("accounts", [])]
+    for name, value in fields:
+        if value:
+            body.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
     body.append(f"--{boundary}--\r\n".encode())
     request = urllib.request.Request(
         STYLE["automation_url"].rstrip("/") + "/api/styled-videos", data=b"".join(body), method="POST",
         headers={"Authorization": f"Bearer {STYLE['automation_token']}", "Accept": "application/json",
                  "Content-Type": f"multipart/form-data; boundary={boundary}"})
     with urllib.request.urlopen(request, timeout=1800) as response:
-        return json.loads(response.read())["review_url"]
+        return json.loads(response.read())
 
 
-PENDING = HERE / "pending_uploads.json"
 RETRY_SECONDS = 300
 
 
-def pending_uploads() -> list[dict]:
+def post_settings(video: Path) -> dict:
+    """Optional <name>.post.json beside the video: caption, accounts (page names), scheduled_at ("2026-12-12 20:00")."""
+    path = video.with_suffix(".post.json")
     try:
-        return json.loads(PENDING.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
+        return json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    except (OSError, ValueError) as error:
+        log(f"  Could not read {path.name}: {error}")
+        return {}
 
 
-def save_pending(items: list[dict]) -> None:
-    PENDING.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+def companions(video: Path) -> list[Path]:
+    return [p for p in (video.with_suffix(".srt"), video.with_suffix(".post.json")) if p.exists()]
 
 
-def send_or_queue(video: Path, srt: Path) -> bool:
-    """Uploads to Automation; on failure keeps it in pending_uploads.json so it is retried every 5 minutes."""
-    try:
-        link = upload_to_automation(video, srt)
-        if link:
-            log(f"  Sent to Automation, approve here: {link}")
-        return True
-    except Exception as error:  # the video is still in Output; it is retried later
-        log(f"  Upload to Automation failed, will retry in {RETRY_SECONDS // 60} min: {error}")
-        items = [i for i in pending_uploads() if i["video"] != str(video)]
-        items.append({"video": str(video), "srt": str(srt)})
-        save_pending(items)
+def move_with_companions(video: Path, folder: Path) -> None:
+    for path in [video, *companions(video)]:
+        shutil.move(str(path), folder / path.name)
+
+
+def try_upload(source: Path) -> bool:
+    """Sends the styled copy of an inbox video to Automation. True once the server has accepted it."""
+    styled = OUTPUT / f"{source.stem}_styled.mp4"
+    if not styled.exists():
+        log(f"  Styled file missing for {source.name}")
         return False
-
-
-def retry_pending() -> None:
-    items = pending_uploads()
-    if not items:
-        return
-    left = []
-    for item in items:
-        video, srt = Path(item["video"]), Path(item["srt"])
-        if not video.exists():
-            continue
-        log(f"Retrying upload {video.name}")
-        try:
-            link = upload_to_automation(video, srt)
-            if link:
-                log(f"  Sent to Automation, approve here: {link}")
-        except Exception as error:
-            log(f"  Upload still failing: {error}")
-            left.append(item)
-    save_pending(left)
+    try:
+        result = upload_to_automation(styled, OUTPUT / f"{source.stem}.srt", post_settings(source))
+    except Exception as error:
+        log(f"  Upload to Automation failed, retry in {RETRY_SECONDS // 60} min: {error}")
+        return False
+    if result:
+        when = f", scheduled {result.get('scheduled_at')}" if result.get("scheduled_at") else ""
+        log(f"  COMPLETE: sent to Automation ({result.get('status')}{when}): {result.get('review_url')}")
+    return True
 
 
 def watch() -> None:
@@ -740,8 +736,9 @@ def watch() -> None:
     INBOX.mkdir(exist_ok=True)
     done = INBOX / "done"
     failed = INBOX / "failed"
-    done.mkdir(exist_ok=True)
-    failed.mkdir(exist_ok=True)
+    uploading = INBOX / "uploading"  # styled, waiting until the server confirms the upload
+    for folder in (done, failed, uploading):
+        folder.mkdir(exist_ok=True)
     for f in failed.iterdir():  # each start retries videos that failed before
         if f.is_file():
             shutil.move(str(f), INBOX / f.name)
@@ -750,12 +747,16 @@ def watch() -> None:
     code_stamp = Path(__file__).stat().st_mtime
     last_retry = 0.0
     while True:
-        if time.time() - last_retry >= RETRY_SECONDS:  # failed uploads go again by themselves, no restart needed
-            last_retry = time.time()
-            retry_pending()
         if Path(__file__).stat().st_mtime != code_stamp:  # updated code: start.bat restarts us
             log("Program updated, restarting")
             sys.exit(3)
+        if time.time() - last_retry >= RETRY_SECONDS:  # uploads not yet confirmed go again by themselves
+            last_retry = time.time()
+            for f in sorted(uploading.iterdir()):
+                if f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS:
+                    log(f"Retrying upload {f.name}")
+                    if try_upload(f):
+                        move_with_companions(f, done)
         for f in sorted(INBOX.iterdir()):
             if not f.is_file() or f.suffix.lower() not in VIDEO_EXTENSIONS:
                 continue
@@ -766,16 +767,15 @@ def watch() -> None:
             sizes.pop(f, None)
             srt = f.with_suffix(".srt")
             try:
-                log(f"Start {f.name}")
-                out = style_video(f, srt if srt.exists() else None)
-                log(f"Finished {f.name}")
-                send_or_queue(out, OUTPUT / f"{f.stem}.srt")
-                shutil.move(str(f), done / f.name)
+                log(f"Start {f.name} (processing)")
+                style_video(f, srt if srt.exists() else None)
+                log(f"Styled {f.name}, uploading")
             except Exception as error:
                 log(f"  FAILED {f.name}: {error}\n{traceback.format_exc()}")
-                shutil.move(str(f), failed / f.name)
-            if srt.exists():
-                shutil.move(str(srt), done / srt.name)
+                move_with_companions(f, failed)
+                continue
+            # only a confirmed upload counts as complete; until then it waits in uploading/
+            move_with_companions(f, done if try_upload(f) else uploading)
         time.sleep(5)
 
 
