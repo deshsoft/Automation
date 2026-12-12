@@ -78,9 +78,10 @@ return [
      * The video styler on the Windows laptop uploads finished videos here
      * (POST /api/styled-videos with "Authorization: Bearer STYLER_TOKEN").
      * They wait for approval on the post page before anything is published.
+     * Without STYLER_TOKEN the SYSTEM_TOKEN is accepted.
      */
     'styler' => [
-        'token' => env('STYLER_TOKEN'),
+        'token' => env('STYLER_TOKEN') ?: env('SYSTEM_TOKEN'),
     ],
 
 ];
