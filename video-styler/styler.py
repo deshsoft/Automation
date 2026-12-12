@@ -684,6 +684,56 @@ def upload_to_automation(video: Path, srt: Path) -> str | None:
         return json.loads(response.read())["review_url"]
 
 
+PENDING = HERE / "pending_uploads.json"
+RETRY_SECONDS = 600
+
+
+def pending_uploads() -> list[dict]:
+    try:
+        return json.loads(PENDING.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def save_pending(items: list[dict]) -> None:
+    PENDING.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def send_or_queue(video: Path, srt: Path) -> bool:
+    """Uploads to Automation; on failure keeps it in pending_uploads.json so it is retried every 10 minutes."""
+    try:
+        link = upload_to_automation(video, srt)
+        if link:
+            log(f"  Sent to Automation, approve here: {link}")
+        return True
+    except Exception as error:  # the video is still in Output; it is retried later
+        log(f"  Upload to Automation failed, will retry in {RETRY_SECONDS // 60} min: {error}")
+        items = [i for i in pending_uploads() if i["video"] != str(video)]
+        items.append({"video": str(video), "srt": str(srt)})
+        save_pending(items)
+        return False
+
+
+def retry_pending() -> None:
+    items = pending_uploads()
+    if not items:
+        return
+    left = []
+    for item in items:
+        video, srt = Path(item["video"]), Path(item["srt"])
+        if not video.exists():
+            continue
+        log(f"Retrying upload {video.name}")
+        try:
+            link = upload_to_automation(video, srt)
+            if link:
+                log(f"  Sent to Automation, approve here: {link}")
+        except Exception as error:
+            log(f"  Upload still failing: {error}")
+            left.append(item)
+    save_pending(left)
+
+
 def watch() -> None:
     import traceback
 
@@ -698,7 +748,11 @@ def watch() -> None:
     log(f"Watching {INBOX}  -> output {OUTPUT}  (Ctrl+C to stop)")
     sizes: dict[Path, int] = {}
     code_stamp = Path(__file__).stat().st_mtime
+    last_retry = 0.0
     while True:
+        if time.time() - last_retry >= RETRY_SECONDS:  # failed uploads go again by themselves, no restart needed
+            last_retry = time.time()
+            retry_pending()
         if Path(__file__).stat().st_mtime != code_stamp:  # updated code: start.bat restarts us
             log("Program updated, restarting")
             sys.exit(3)
@@ -715,12 +769,7 @@ def watch() -> None:
                 log(f"Start {f.name}")
                 out = style_video(f, srt if srt.exists() else None)
                 log(f"Finished {f.name}")
-                try:
-                    link = upload_to_automation(out, OUTPUT / f"{f.stem}.srt")
-                    if link:
-                        log(f"  Sent to Automation, approve here: {link}")
-                except Exception as error:  # the video is still in Output; posting can be done by hand
-                    log(f"  Upload to Automation failed: {error}")
+                send_or_queue(out, OUTPUT / f"{f.stem}.srt")
                 shutil.move(str(f), done / f.name)
             except Exception as error:
                 log(f"  FAILED {f.name}: {error}\n{traceback.format_exc()}")
