@@ -124,6 +124,28 @@ class EditPostTest extends TestCase
             ->assertSessionHasErrors('accounts');
     }
 
+    public function test_accounts_can_be_added_after_something_was_published(): void
+    {
+        $page = SocialAccount::factory()->facebook()->create();
+        $missedPage = SocialAccount::factory()->for($page->user)->facebook()->create();
+        $missedChannel = SocialAccount::factory()->for($page->user)->youtube()->create();
+        $post = Post::factory()->for($page->user)->create(['status' => PostStatus::Published, 'caption' => 'Promo', 'media_path' => 'media/promo.mp4', 'media_type' => Post::MEDIA_VIDEO]);
+        Storage::disk('public')->put('media/promo.mp4', 'video');
+        $done = PostTarget::factory()->forPostAndAccount($post, $page)->create(['status' => TargetStatus::Published, 'platform_post_id' => 'fb-1']);
+
+        $this->actingAs($page->user)->get(route('posts.edit', $post))->assertOk()->assertSee('Add more accounts')->assertSee($missedPage->name);
+
+        $this->actingAs($page->user)->put(route('posts.update', $post), ['caption' => 'Promo', 'add_accounts' => [$missedPage->id, $missedChannel->id], 'when' => 'keep'])
+            ->assertRedirect(route('posts.show', $post))
+            ->assertSessionHas('success');
+
+        $this->assertSame(TargetStatus::Published, $done->fresh()->status);
+        $this->assertSame(3, $post->targets()->count());
+        $this->assertSame(PostStatus::Publishing, $post->fresh()->status);
+        Queue::assertPushed(PublishPostTarget::class, 2);
+        Queue::assertNotPushed(PublishPostTarget::class, fn (PublishPostTarget $job) => $job->target->is($done));
+    }
+
     public function test_busy_posts_cannot_be_edited(): void
     {
         $busy = Post::factory()->create(['status' => PostStatus::Publishing]);

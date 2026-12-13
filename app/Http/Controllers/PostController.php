@@ -251,8 +251,28 @@ class PostController extends Controller
             }
         }
 
+        // After something was published, accounts can still be added: only the new ones get the post.
+        $added = 0;
+        if ($request->filled('add_accounts') && ! $post->canChangeAccounts()) {
+            $existing = $post->targets()->pluck('social_account_id')->all();
+
+            foreach (array_diff(array_map('intval', $request->input('add_accounts')), $existing) as $accountId) {
+                $post->targets()->create(['social_account_id' => $accountId, 'status' => TargetStatus::Pending]);
+                $added++;
+            }
+        }
+
         $post = $post->fresh();
         $liveUpdates = $textBefore !== $this->liveText($post) ? $this->updateLivePosts($post) : 0;
+
+        if ($added > 0 && $request->input('when') === 'keep') {
+            $post->update(['status' => PostStatus::Publishing, 'scheduled_at' => null]);
+            $dispatcher->dispatch($post);
+
+            return redirect()->route('posts.show', $post)
+                ->with('success', "Changes saved. Publishing to {$added} new account(s) now.")
+                ->with('live_updates', $liveUpdates);
+        }
 
         return $this->applyTiming($request, $post, $dispatcher)
             ->with('live_updates', $liveUpdates);

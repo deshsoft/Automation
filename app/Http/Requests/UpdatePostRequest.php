@@ -44,6 +44,12 @@ class UpdatePostRequest extends FormRequest
                 'distinct',
                 Rule::exists('social_accounts', 'id')->where('user_id', $this->user()->id)->where('is_active', true),
             ],
+            'add_accounts' => ['sometimes', 'array'],
+            'add_accounts.*' => [
+                'integer',
+                'distinct',
+                Rule::exists('social_accounts', 'id')->where('user_id', $this->user()->id)->where('is_active', true),
+            ],
             'when' => ['required', Rule::in(['schedule', 'now', 'keep'])],
             'scheduled_at' => ['nullable', 'required_if:when,schedule', 'date'],
             'youtube_tags' => ['nullable', 'string', 'max:500'],
@@ -119,7 +125,11 @@ class UpdatePostRequest extends FormRequest
                 }
 
                 if ($this->has('accounts') && ! $post->canChangeAccounts()) {
-                    $validator->errors()->add('accounts', 'Accounts can only be changed before anything was published.');
+                    $validator->errors()->add('accounts', 'Accounts can only be changed before anything was published. Use "Add more accounts" instead.');
+                }
+
+                if ($this->filled('add_accounts') && ! $post->hasMedia() && blank($post->option('import_url'))) {
+                    $validator->errors()->add('add_accounts', 'The media of this post was already cleaned up, so it cannot go to more accounts. Upload it again in a new post.');
                 }
             },
         ];
@@ -142,6 +152,7 @@ class UpdatePostRequest extends FormRequest
         $accountIds = $this->has('accounts')
             ? array_filter((array) $this->input('accounts'), 'is_numeric')
             : $post->targets()->whereNotIn('status', [TargetStatus::Published, TargetStatus::Manual])->pluck('social_account_id')->all();
+        $accountIds = [...$accountIds, ...array_filter((array) $this->input('add_accounts', []), 'is_numeric')];
 
         return $this->user()->socialAccounts()->whereIn('id', $accountIds)->pluck('platform')->unique()->values();
     }

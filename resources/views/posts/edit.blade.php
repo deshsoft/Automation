@@ -54,7 +54,23 @@
                         </li>
                     @endforeach
                 </ul>
-                <p class="mt-2 text-xs text-gray-500">Some accounts already have this post, so the list cannot change. Saving retries only the failed ones.</p>
+                <p class="mt-2 text-xs text-gray-500">Some accounts already have this post, so these cannot be removed. Saving retries only the failed ones.</p>
+                @php($others = $accounts->whereNotIn('id', $post->targets->pluck('social_account_id')))
+                @if ($others->isNotEmpty())
+                    @php($adding = array_map('intval', (array) old('add_accounts', [])))
+                    <h3 class="mt-4 mb-2 text-sm font-semibold">Add more accounts</h3>
+                    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        @foreach ($others as $account)
+                            <label class="flex cursor-pointer items-center gap-3 rounded-md border border-gray-200 px-3 py-2 hover:bg-gray-50 has-checked:border-indigo-400 has-checked:bg-indigo-50">
+                                <input type="checkbox" name="add_accounts[]" value="{{ $account->id }}" class="rounded" @checked(in_array($account->id, $adding, true))>
+                                <x-platform-badge :platform="$account->platform" />
+                                <span class="truncate text-sm">{{ $account->name }}</span>
+                            </label>
+                        @endforeach
+                    </div>
+                    <p class="mt-2 text-xs text-gray-500">The accounts you tick get this post as soon as you save; the others are not posted again.</p>
+                    @error('add_accounts')<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror
+                @endif
             @endif
         </section>
 
