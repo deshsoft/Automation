@@ -105,6 +105,13 @@ jobs:
               ! -path './database/*.sqlite' ! -name '.git*' -print0 \
             | sort -z | xargs -0 md5sum | sed 's#  \./#  #' > ../new.manifest
 
+          # Log in once, quickly, before anything else. A wrong user name or password otherwise looks like
+          # a hanging listing: lftp keeps reconnecting until the step times out.
+          if ! timeout 90 lftp -c "set ftp:ssl-force true; set ftp:ssl-protect-data true; set ftp:passive-mode true; set ftp:prefer-epsv false; set dns:order inet; set net:max-retries 1; set net:timeout 20; open -u \"$FTP_USERNAME\" --env-password ftp://$FTP_SERVER; pwd" 2> ../login.err; then
+            echo "::error::Cannot log in to FTP as the FTP_USERNAME secret. $(tail -1 ../login.err) Check FTP_USERNAME / FTP_PASSWORD (cPanel › FTP Accounts); the account's folder must be the site folder, not storage/app/incoming."
+            exit 1
+          fi
+
           # The FTP folder must be the site folder (artisan, app/, vendor/, .env) — not public_html of the old site.
           LISTING=$(timeout 180 lftp -c "$OPEN; cls -1 -a" 2> /dev/null || true)
           echo "FTP folder contents:"; echo "$LISTING" | head -40
