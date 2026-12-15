@@ -37,7 +37,7 @@ jobs:
   deploy:
     needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90   # a first upload is thousands of files; each batch is kept, so a timeout resumes next run
     steps:
       - uses: actions/checkout@v4
 
@@ -121,38 +121,58 @@ jobs:
 
           timeout 180 lftp -c "$OPEN; get .deploy-manifest -o ../old.manifest" 2> /dev/null || : > ../old.manifest
 
+          # Files to send: new or changed since the server's manifest (all of them when there is none).
+          comm -13 <(sort ../old.manifest) <(sort ../new.manifest) | cut -c35- > ../upload.txt
+          comm -23 <(cut -c35- ../old.manifest | sort) <(cut -c35- ../new.manifest | sort) > ../delete.txt
+          echo "Upload $(wc -l < ../upload.txt), delete $(wc -l < ../delete.txt)"
+
+          # The server's manifest is rewritten after every batch, holding the files known to be there:
+          # the unchanged ones plus each batch sent so far. A stall, a timeout or a cancelled run then
+          # loses one batch at most, and the next attempt or run carries on from there instead of
+          # starting the whole upload again (the first upload, vendor/ included, is thousands of files).
+          grep -F -x -f <(comm -12 <(sort ../old.manifest) <(sort ../new.manifest)) ../new.manifest > ../done.manifest || : > ../done.manifest
+
+          run_lftp() {  # $1 = script; four tries of five minutes each
+            for attempt in 1 2 3 4; do
+              timeout 300 lftp -f "$1" && return 0
+              echo "::warning::FTP stalled (attempt $attempt); retrying."
+              sleep 10
+            done
+            return 1
+          }
+
           {
-            echo "set cmd:fail-exit true"
-            echo "$OPEN"
-            # Folders Laravel writes to. They hold no tracked files, so the upload would never
-            # create them; mkdir -f is a no-op when they already exist.
+            echo "set cmd:fail-exit true"; echo "$OPEN"
             for d in storage/app/public storage/framework/cache/data storage/framework/sessions \
                      storage/framework/views storage/logs bootstrap/cache; do
               echo "mkdir -p -f $d"
             done
-            if [ -s ../old.manifest ]; then
-              comm -13 <(sort ../old.manifest) <(sort ../new.manifest) | cut -c35- > ../upload.txt
-              comm -23 <(cut -c35- ../old.manifest | sort) <(cut -c35- ../new.manifest | sort) > ../delete.txt
-              echo "Upload $(wc -l < ../upload.txt), delete $(wc -l < ../delete.txt)" >&2
-              while IFS= read -r f; do
+          } > ../dirs.lftp
+          run_lftp ../dirs.lftp || exit 1
+
+          split -l 250 -d -a 4 ../upload.txt ../batch. || true
+          total=$(ls ../batch.* 2>/dev/null | wc -l); n=0
+          for b in $(ls ../batch.* 2>/dev/null | sort); do
+            n=$((n + 1))
+            grep -F -f <(sed 's#^#  #' "$b") ../new.manifest | awk -v list="$b" 'BEGIN{while((getline l < list)>0) want[l]=1} {f=substr($0,35); if (f in want) print}' >> ../done.manifest
+            {
+              echo "set cmd:fail-exit true"; echo "$OPEN"
+              cut -c1- "$b" | while IFS= read -r f; do
                 d=$(dirname "$f"); [ "$d" != . ] && echo "mkdir -p -f \"$d\""
                 echo "put \"$f\" -o \"$f\""
-              done < ../upload.txt
-              while IFS= read -r f; do echo "rm -f \"$f\""; done < ../delete.txt
-            else
-              echo "No manifest on the server: uploading everything" >&2
-              echo "mirror -R --no-perms --parallel=4 -x '^\.env$' -x '^\.htaccess$' -x '^storage/' -x '^tests/' -x '^node_modules/' -x '(^|/)\.git' -x '^public/storage' -x '^public/hot$' -x '^video-styler/' -x '^database/.*\.sqlite$' ./ ./"
-            fi
-            echo "put ../new.manifest -o .deploy-manifest"   # last: a failed deploy is resent in full
-          } > ../deploy.lftp
-
-          # One retry: changed files are re-sent, and the manifest goes up only when everything did.
-          for attempt in 1 2 3 4; do
-            timeout 300 lftp -f ../deploy.lftp && break
-            [ "$attempt" = 4 ] && exit 1
-            echo "::warning::Upload stalled (attempt $attempt); retrying."
-            sleep 10
+              done
+              echo "put ../done.manifest -o .deploy-manifest"
+            } > ../step.lftp
+            echo "Batch $n of $total"
+            run_lftp ../step.lftp || exit 1
           done
+
+          if [ -s ../delete.txt ]; then
+            { echo "$OPEN"; while IFS= read -r f; do echo "rm -f \"$f\""; done < ../delete.txt; } > ../del.lftp
+            timeout 300 lftp -f ../del.lftp || echo "::warning::Some old files could not be deleted; they are harmless."
+          fi
+          { echo "set cmd:fail-exit true"; echo "$OPEN"; echo "put ../new.manifest -o .deploy-manifest"; } > ../final.lftp
+          run_lftp ../final.lftp || exit 1
 
       - name: Clear caches and update database
         continue-on-error: true
