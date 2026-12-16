@@ -2,7 +2,9 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\TargetStatus;
 use App\Http\Controllers\Controller;
+use App\Models\Post;
 use App\Models\User;
 use App\Services\Publishing\StyledVideoPoster;
 use Illuminate\Http\JsonResponse;
@@ -58,5 +60,43 @@ class StyledVideoController extends Controller
             'scheduled_at' => $post->scheduled_at?->toIso8601String(),
             'review_url' => route('posts.edit', $post),
         ], 201);
+    }
+
+    /**
+     * Where a styled video ended up: the newest post with this title and, per account,
+     * its status and link (YouTube watch link, Facebook permalink). The styler asks this
+     * after an upload and writes the answer next to the video, so the links can be used
+     * (e.g. on a website) without anyone copying them by hand.
+     */
+    public function links(Request $request): JsonResponse
+    {
+        $token = (string) config('services.styler.token');
+
+        if ($token === '' || ! hash_equals($token, (string) $request->bearerToken())) {
+            return response()->json(['message' => 'Invalid token.'], 401);
+        }
+
+        $title = (string) $request->validate(['title' => ['required', 'string', 'max:255']])['title'];
+
+        $post = Post::query()->where('title', $title)->latest('id')->with('targets.socialAccount')->first();
+
+        if ($post === null) {
+            return response()->json(['message' => 'No post with this title yet.'], 404);
+        }
+
+        $targets = $post->targets->map(fn ($target): array => [
+            'account' => $target->socialAccount?->name,
+            'platform' => $target->socialAccount?->platform?->value,
+            'status' => $target->status->value,
+            'id' => $target->platform_post_id,
+            'link' => $target->permalink,
+        ])->values();
+
+        return response()->json([
+            'post' => $post->id,
+            'title' => $post->title,
+            'finished' => $post->targets->every(fn ($target): bool => in_array($target->status, [TargetStatus::Published, TargetStatus::Failed, TargetStatus::Manual], true)),
+            'targets' => $targets,
+        ]);
     }
 }

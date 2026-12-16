@@ -2,9 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Enums\Platform;
 use App\Enums\PostStatus;
+use App\Enums\TargetStatus;
 use App\Jobs\PublishPostTarget;
 use App\Models\Post;
+use App\Models\PostTarget;
 use App\Models\SocialAccount;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -122,5 +125,29 @@ class StyledVideoUploadTest extends TestCase
         $this->assertSame(PostStatus::Publishing, $post->status);
         $this->assertSame([$page->id], $post->targets->pluck('social_account_id')->all());
         Queue::assertPushed(PublishPostTarget::class, 1);
+    }
+
+    public function test_links_of_a_published_styled_video_are_returned_by_title(): void
+    {
+        $user = User::factory()->create();
+        $post = Post::factory()->for($user)->create(['title' => 'deshERP overview']);
+        $youtube = SocialAccount::factory()->for($user)->create(['platform' => Platform::YouTube, 'name' => 'deshERP']);
+        $facebook = SocialAccount::factory()->for($user)->create(['platform' => Platform::Facebook, 'name' => 'desh ERP']);
+        PostTarget::factory()->forPostAndAccount($post, $youtube)->create([
+            'status' => TargetStatus::Published, 'platform_post_id' => 'abc123XYZ_-', 'permalink' => 'https://www.youtube.com/watch?v=abc123XYZ_-',
+        ]);
+        PostTarget::factory()->forPostAndAccount($post, $facebook)->create(['status' => TargetStatus::Pending]);
+
+        $this->withToken('secret-token')->getJson(route('api.styled-videos.links', ['title' => 'deshERP overview']))
+            ->assertOk()
+            ->assertJsonPath('finished', false)
+            ->assertJsonFragment(['platform' => 'youtube', 'status' => 'published', 'id' => 'abc123XYZ_-', 'link' => 'https://www.youtube.com/watch?v=abc123XYZ_-'])
+            ->assertJsonFragment(['platform' => 'facebook', 'status' => 'pending', 'link' => null]);
+    }
+
+    public function test_links_need_the_styler_token(): void
+    {
+        $this->getJson(route('api.styled-videos.links', ['title' => 'x']))->assertUnauthorized();
+        $this->withToken('secret-token')->getJson(route('api.styled-videos.links', ['title' => 'nothing']))->assertNotFound();
     }
 }
