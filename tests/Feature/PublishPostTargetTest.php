@@ -120,6 +120,25 @@ class PublishPostTargetTest extends TestCase
         $this->assertSame(TargetStatus::Published, $target->fresh()->status);
     }
 
+    public function test_facebook_rejected_link_explains_what_to_do(): void
+    {
+        Http::fake([
+            'graph.facebook.com/v24.0/111/feed' => Http::response(['error' => ['message' => 'The url you supplied is invalid', 'code' => 100]], 400),
+        ]);
+        $page = SocialAccount::factory()->facebook()->create(['platform_account_id' => '111']);
+        $post = Post::factory()->for($page->user)->create([
+            'options' => ['link' => 'https://www.facebook.com/someone/posts/10176665409095048'],
+        ]);
+        $target = $this->targetFor($page, $post);
+
+        $this->runJob($target);
+
+        $target->refresh();
+        $this->assertSame(TargetStatus::Failed, $target->status);
+        $this->assertStringContainsString('The url you supplied is invalid', $target->error);
+        $this->assertStringContainsString('personal profiles', $target->error);
+    }
+
     public function test_facebook_short_share_link_is_turned_into_the_real_post_address(): void
     {
         $this->app->instance(LinkPreviewer::class, new LinkPreviewer(fn () => ['157.240.1.35']));

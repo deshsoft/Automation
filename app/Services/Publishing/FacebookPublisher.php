@@ -66,6 +66,10 @@ class FacebookPublisher implements Publisher
             ], fn (string $value) => $value !== ''));
         }
 
+        if (filled($post->option('link'))) {
+            $this->explainRejectedLink($response);
+        }
+
         PublishingException::throwUnlessSuccessful($response, 'Facebook');
 
         $postId = (string) ($response->json('post_id') ?? $response->json('id'));
@@ -146,8 +150,23 @@ class FacebookPublisher implements Publisher
     }
 
     /**
-     * Ask Facebook for the public link of a post. Falls back to a constructed link.
+     * Facebook answers "The url you supplied is invalid" when it cannot read the
+     * shared link, most often a post from a personal profile (also one with
+     * professional mode) or a post that is not public. Say what to do instead.
+     *
+     * @throws PublishingException
      */
+    private function explainRejectedLink(Response $response): void
+    {
+        if ($response->successful() || ! str_contains(strtolower(PublishingException::extractMessage($response)), 'url you supplied is invalid')) {
+            return;
+        }
+
+        throw new PublishingException('Facebook: The url you supplied is invalid. Facebook can only share public posts from Pages; '
+            .'posts from personal profiles (even with professional mode) or non-public posts cannot be shared by the app. '
+            .'Share it by hand on Facebook, or, for a video, create the post again with "Download the video and upload it".');
+    }
+
     /**
      * Change the text of a post that is already on the Page.
      *
@@ -169,6 +188,9 @@ class FacebookPublisher implements Publisher
         PublishingException::throwUnlessSuccessful($response, 'Facebook edit');
     }
 
+    /**
+     * Ask Facebook for the public link of a post. Falls back to a constructed link.
+     */
     private function permalink(string $postId, SocialAccount $account): string
     {
         $fallback = 'https://www.facebook.com/'.$postId;

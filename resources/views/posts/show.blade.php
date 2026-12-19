@@ -45,6 +45,13 @@
         </div>
     @endif
 
+    @if ($post->option('link'))
+        <div class="mb-6 rounded-xl border border-slate-200 bg-white px-5 py-4 text-sm text-slate-700">
+            <div class="font-semibold">🔗 Shared link (Facebook)</div>
+            <a href="{{ $post->option('link') }}" target="_blank" rel="noopener" class="mt-1 block truncate text-indigo-600 hover:underline">{{ $post->option('link') }}</a>
+        </div>
+    @endif
+
     @if ($post->option('import_url'))
         <div @class([
             'mb-6 rounded-xl border px-5 py-4 text-sm',
