@@ -7,9 +7,9 @@ use App\Exceptions\PublishingException;
 use App\Models\Post;
 use App\Models\PostTarget;
 use App\Services\Connectors\GoogleConnector;
+use App\Services\Connectors\GoogleHttp;
 use App\Services\Downloading\PhotoFallback;
 use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 
 /**
@@ -69,7 +69,7 @@ class YouTubePublisher implements Publisher
         }
 
         try {
-            $response = Http::withToken($accessToken)
+            $response = GoogleHttp::client()->withToken($accessToken)
                 ->withBody((string) file_get_contents($path), (string) mime_content_type($path))
                 ->connectTimeout(10)
                 ->timeout(60)
@@ -125,7 +125,7 @@ class YouTubePublisher implements Publisher
         $post = $target->post;
         $accessToken = $this->google->freshAccessToken($target->socialAccount);
 
-        $response = Http::withToken($accessToken)->connectTimeout(10)->timeout(60)
+        $response = GoogleHttp::client()->withToken($accessToken)->connectTimeout(10)->timeout(60)
             ->put('https://www.googleapis.com/youtube/v3/videos?part=snippet,status', [
                 'id' => $target->platform_post_id,
                 'snippet' => array_filter([
@@ -151,7 +151,7 @@ class YouTubePublisher implements Publisher
     {
         $post = $target->post;
 
-        $response = Http::withToken($accessToken)
+        $response = GoogleHttp::client()->withToken($accessToken)
             ->withHeaders([
                 'X-Upload-Content-Length' => (string) $fileSize,
                 'X-Upload-Content-Type' => $mime,
@@ -194,7 +194,7 @@ class YouTubePublisher implements Publisher
                 $chunk = (string) fread($handle, self::CHUNK_SIZE);
                 $end = $offset + strlen($chunk) - 1;
 
-                $response = Http::withToken($accessToken)
+                $response = GoogleHttp::client()->withToken($accessToken)
                     ->withoutRedirecting()
                     ->withHeaders(['Content-Range' => "bytes {$offset}-{$end}/{$fileSize}"])
                     ->withBody($chunk, $mime)

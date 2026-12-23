@@ -6,7 +6,6 @@ use App\Enums\Platform;
 use App\Exceptions\PublishingException;
 use App\Models\SocialAccount;
 use App\Models\User;
-use Illuminate\Support\Facades\Http;
 
 /**
  * Connects YouTube channels. Google access tokens last one hour and are
@@ -42,7 +41,7 @@ class GoogleConnector implements Connector
 
     public function connect(string $code, User $user): int
     {
-        $response = Http::asForm()->connectTimeout(10)->timeout(30)->post(self::TOKEN_URL, [
+        $response = GoogleHttp::client()->asForm()->connectTimeout(10)->timeout(30)->post(self::TOKEN_URL, [
             'client_id' => config('services.google.client_id'),
             'client_secret' => config('services.google.client_secret'),
             'code' => $code,
@@ -56,7 +55,7 @@ class GoogleConnector implements Connector
         $refreshToken = $response->json('refresh_token');
         $expiresAt = now()->addSeconds((int) $response->json('expires_in', 3600));
 
-        $channels = Http::withToken($accessToken)->connectTimeout(10)->timeout(30)
+        $channels = GoogleHttp::client()->withToken($accessToken)->connectTimeout(10)->timeout(30)
             ->get('https://www.googleapis.com/youtube/v3/channels', ['part' => 'snippet', 'mine' => 'true']);
 
         PublishingException::throwUnlessSuccessful($channels, 'YouTube channel');
@@ -103,7 +102,7 @@ class GoogleConnector implements Connector
             throw new PublishingException('YouTube access expired. Please reconnect this channel.');
         }
 
-        $response = Http::asForm()->connectTimeout(10)->timeout(30)->post(self::TOKEN_URL, [
+        $response = GoogleHttp::client()->asForm()->connectTimeout(10)->timeout(30)->post(self::TOKEN_URL, [
             'client_id' => config('services.google.client_id'),
             'client_secret' => config('services.google.client_secret'),
             'refresh_token' => $account->refresh_token,
