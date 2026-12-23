@@ -436,6 +436,17 @@ class PostController extends Controller
         return back()->with('success', $target->socialAccount->name.': marked as posted.');
     }
 
+    public function retryTarget(PostTarget $target, PostDispatcher $dispatcher): RedirectResponse
+    {
+        Gate::authorize('update', $target->post);
+
+        if (! $dispatcher->retryTarget($target)) {
+            return back()->with('error', $target->socialAccount->name.': only a failed account can be retried.');
+        }
+
+        return back()->with('success', $target->socialAccount->name.' ('.$target->socialAccount->platform->label().'): retrying now.');
+    }
+
     public function retry(Post $post, PostDispatcher $dispatcher): RedirectResponse
     {
         Gate::authorize('update', $post);

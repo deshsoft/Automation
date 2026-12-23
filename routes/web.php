@@ -40,6 +40,7 @@ Route::middleware('auth')->group(function () {
     Route::put('settings', [SettingsController::class, 'update'])->name('settings.update');
     Route::post('settings/clean-up', [SettingsController::class, 'cleanUp'])->name('settings.clean-up');
     Route::get('posts/{post}/photos', [PostController::class, 'downloadPhotos'])->name('posts.photos');
+    Route::post('post-targets/{target}/retry', [PostController::class, 'retryTarget'])->name('post-targets.retry');
     Route::post('post-targets/{target}/mark-posted', [PostController::class, 'markPosted'])->name('post-targets.mark-posted');
     Route::post('posts/{post}/youtube-video', [PostController::class, 'youtubeAsVideo'])->name('posts.youtube-video');
     Route::post('posts/{post}/cancel', [PostController::class, 'cancel'])->name('posts.cancel');

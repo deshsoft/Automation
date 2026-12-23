@@ -7,6 +7,7 @@ use App\Enums\TargetStatus;
 use App\Jobs\PrepareImportedVideo;
 use App\Jobs\PublishPostTarget;
 use App\Models\Post;
+use App\Models\PostTarget;
 use App\Models\VideoDownload;
 
 class PostDispatcher
@@ -48,6 +49,33 @@ class PostDispatcher
             ->each(function ($target, int $index) use ($post) {
                 PublishPostTarget::dispatch($target)->delay(now()->addSeconds($index * $post->stagger_seconds));
             });
+
+        return true;
+    }
+
+    /**
+     * Put one failed account back in the queue, now, leaving the post's other accounts alone.
+     */
+    public function retryTarget(PostTarget $target): bool
+    {
+        if ($target->status !== TargetStatus::Failed) {
+            return false;
+        }
+
+        $post = $target->post;
+
+        // The video from the link never arrived: that needs the whole post's download again.
+        if (filled($post->option('import_url')) && ! $post->hasMedia() && $post->videoDownload !== null) {
+            return $this->retryFailed($post) > 0;
+        }
+
+        $target->update(['status' => TargetStatus::Pending, 'error' => null, 'state' => null]);
+
+        if (! $post->isBusy()) {
+            $post->update(['status' => PostStatus::Publishing]);
+        }
+
+        PublishPostTarget::dispatch($target);
 
         return true;
     }

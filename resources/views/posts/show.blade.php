@@ -171,6 +171,12 @@
                                 @if ($target->error)
                                     <div class="mt-1 text-xs text-red-600">{{ $target->error }}</div>
                                 @endif
+                                @if ($target->status === \App\Enums\TargetStatus::Failed)
+                                    <form method="POST" action="{{ route('post-targets.retry', $target) }}" class="mt-1.5">
+                                        @csrf
+                                        <button class="rounded-md bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 shadow-sm ring-1 ring-indigo-200 hover:bg-indigo-50">↻ Retry this one</button>
+                                    </form>
+                                @endif
                                 @if ($liveUpdate = $target->state['live_update'] ?? null)
                                     <div @class(['mt-1 text-xs', 'text-green-700' => $liveUpdate['ok'], 'text-red-600' => ! $liveUpdate['ok']])>
                                         ✏️ {{ $liveUpdate['ok'] ? 'Edit sent:' : 'Edit failed:' }} {{ $liveUpdate['message'] }}

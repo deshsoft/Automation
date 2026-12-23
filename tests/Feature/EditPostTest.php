@@ -71,6 +71,28 @@ class EditPostTest extends TestCase
         Queue::assertPushed(PublishPostTarget::class, 1);
     }
 
+    public function test_one_failed_account_can_be_retried_on_its_own(): void
+    {
+        $page = SocialAccount::factory()->facebook()->create();
+        $channel = SocialAccount::factory()->for($page->user)->youtube()->create();
+        $post = Post::factory()->for($page->user)->create(['status' => PostStatus::PartiallyFailed]);
+        $first = PostTarget::factory()->forPostAndAccount($post, $channel)->create(['status' => TargetStatus::Failed, 'error' => 'cURL error 28']);
+        $other = PostTarget::factory()->forPostAndAccount($post, $page)->create(['status' => TargetStatus::Failed, 'error' => 'Other']);
+
+        $this->actingAs($post->user)->get(route('posts.show', $post))->assertOk()->assertSee(route('post-targets.retry', $first));
+        $this->actingAs($post->user)->post(route('post-targets.retry', $first))->assertSessionHas('success');
+
+        $this->assertSame(TargetStatus::Pending, $first->fresh()->status);
+        $this->assertNull($first->fresh()->error);
+        $this->assertSame(TargetStatus::Failed, $other->fresh()->status);
+        $this->assertSame(PostStatus::Publishing, $post->fresh()->status);
+        Queue::assertPushed(PublishPostTarget::class, fn (PublishPostTarget $job) => $job->target->is($first));
+        Queue::assertPushed(PublishPostTarget::class, 1);
+
+        $this->actingAs($post->user)->post(route('post-targets.retry', $first))->assertSessionHas('error');
+        $this->actingAs(User::factory()->create())->post(route('post-targets.retry', $other))->assertForbidden();
+    }
+
     public function test_only_save_keeps_the_post_status(): void
     {
         $page = SocialAccount::factory()->facebook()->create();
